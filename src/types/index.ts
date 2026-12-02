@@ -2,7 +2,7 @@
  * Core domain types for Photo De Jaldi
  */
 
-export type BucketStatus = 'active' | 'completed' | 'expired' | 'deleting';
+export type BucketStatus = 'active' | 'completion_pending' | 'completed' | 'expired' | 'deleting';
 
 export type MemberRole = 'owner' | 'member';
 
@@ -37,6 +37,7 @@ export interface Bucket {
   created_at: string;
   updated_at: string;
   completed_at?: string | null;
+  completion_scheduled_at?: string | null;
   // Optional client joins
   creator_email?: string | null;
   members?: BucketMember[];

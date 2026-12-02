@@ -163,6 +163,42 @@ function guessMimeType(fileName: string): string {
   return (extension && mimeTypes[extension]) || 'application/octet-stream';
 }
 
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+async function findUserByEmail(supabase: any, email: string): Promise<any | null> {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+
+  let page = 1;
+  while (page <= 100) {
+    const result = await supabase.auth.admin.listUsers({ page, perPage: 200 });
+    if (result.error) throw result.error;
+    const users = (result.data?.users ?? []) as any[];
+    const match = users.find((candidate) =>
+      typeof candidate.email === 'string'
+      && normalizeEmail(candidate.email) === normalized
+    );
+    if (match) return match;
+
+    const nextPage = result.data?.nextPage;
+    if (!nextPage || nextPage <= page) break;
+    page = nextPage;
+  }
+  return null;
+}
+
+async function getUserEmail(supabase: any, userId: string): Promise<string | null> {
+  try {
+    const { data, error } = await supabase.auth.admin.getUserById(userId);
+    if (error) return null;
+    return typeof data?.user?.email === 'string' ? data.user.email : null;
+  } catch {
+    return null;
+  }
+}
+
 export default {
   scheduled(
     _controller: { cron: string; scheduledTime: number },
@@ -191,6 +227,245 @@ export default {
     const path = url.pathname;
 
     try {
+      // ----------------------------------------------------------------------
+      // Collection sharing and participant completion
+      // ----------------------------------------------------------------------
+      if (path === '/buckets/shared' && request.method === 'GET') {
+        const { user, error: authError } = await authenticateRequest(request, env);
+        if (authError || !user) return errorResponse(authError || 'Unauthorized', 401);
+
+        const supabase = getSupabaseAdmin(env);
+        const { data: memberships, error: membershipsError } = await supabase
+          .from('bucket_members')
+          .select('bucket_id')
+          .eq('user_id', user.id)
+          .eq('active', true);
+        if (membershipsError) return errorResponse('Could not load shared collections.', 500);
+
+        const bucketIds = Array.from(new Set((memberships ?? []).map((row: any) => row.bucket_id)));
+        if (bucketIds.length === 0) {
+          return jsonResponse({ success: true, buckets: [] });
+        }
+
+        const { data: buckets, error: bucketsError } = await supabase
+          .from('buckets')
+          .select('*')
+          .in('id', bucketIds)
+          .neq('status', 'deleting')
+          .order('created_at', { ascending: false });
+        if (bucketsError) return errorResponse('Could not load shared collections.', 500);
+
+        const visible = (buckets ?? []).filter((bucket: any) =>
+          bucket.created_by !== user.id
+          && (bucket.status === 'active'
+            || bucket.status === 'completion_pending'
+            || (bucket.status === 'completed' && new Date(bucket.expires_at).getTime() > Date.now()))
+          && new Date(bucket.expires_at).getTime() > Date.now()
+        );
+
+        const ownerIds = Array.from(new Set(visible.map((bucket: any) => bucket.created_by)));
+        const ownerEmails = new Map<string, string | null>();
+        for (const ownerId of ownerIds) {
+          ownerEmails.set(ownerId, await getUserEmail(supabase, ownerId));
+        }
+
+        return jsonResponse({
+          success: true,
+          buckets: visible.map((bucket: any) => ({
+            ...bucket,
+            creator_email: ownerEmails.get(bucket.created_by) ?? null,
+          })),
+        });
+      }
+
+      const bucketMembersMatch = path.match(/^\/buckets\/([0-9a-fA-F-]+)\/members$/);
+      if (bucketMembersMatch) {
+        const bucketId = bucketMembersMatch[1];
+        const { user, error: authError } = await authenticateRequest(request, env);
+        if (authError || !user) return errorResponse(authError || 'Unauthorized', 401);
+
+        const supabase = getSupabaseAdmin(env);
+        const { authorized, isOwner, bucket, error: accessError } = await verifyBucketAccess(
+          supabase,
+          bucketId,
+          user.id
+        );
+        if (!authorized || accessError || !bucket) {
+          return errorResponse(accessError || 'Access denied.', 403);
+        }
+
+        if (request.method === 'GET') {
+          const availabilityError = getBucketAvailabilityError(bucket);
+          if (availabilityError && bucket.status !== 'completed') {
+            return errorResponse(availabilityError.message, availabilityError.status);
+          }
+
+          const ownerEmail = await getUserEmail(supabase, bucket.created_by);
+          const { data: memberships, error: membershipsError } = await supabase
+            .from('bucket_members')
+            .select('id,bucket_id,user_id,role,active,joined_at,created_at')
+            .eq('bucket_id', bucketId)
+            .eq('active', true)
+            .order('created_at', { ascending: true });
+          if (membershipsError) return errorResponse('Could not load members.', 500);
+
+          const members: any[] = [];
+          for (const membership of memberships ?? []) {
+            members.push({
+              ...membership,
+              user_email: await getUserEmail(supabase, membership.user_id),
+            });
+          }
+
+          return jsonResponse({
+            success: true,
+            is_owner: isOwner,
+            owner: { id: bucket.created_by, email: ownerEmail, role: 'owner' },
+            members,
+          });
+        }
+
+        if (request.method === 'POST') {
+          const availabilityError = getBucketAvailabilityError(bucket);
+          if (availabilityError) {
+            return errorResponse(availabilityError.message, availabilityError.status);
+          }
+          if (!isOwner) {
+            return errorResponse('Only the bucket owner can add members.', 403);
+          }
+
+          const body = await request.json() as { email?: string };
+          const email = typeof body.email === 'string' ? normalizeEmail(body.email) : '';
+          if (!email) return errorResponse('Email is required.', 400);
+
+          let targetUser: any = null;
+          try {
+            targetUser = await findUserByEmail(supabase, email);
+          } catch (lookupError: any) {
+            return errorResponse('Could not verify the registered account.', 500);
+          }
+          if (!targetUser) {
+            return errorResponse('No registered account was found for that email.', 404);
+          }
+
+          const { data, error: rpcError } = await supabase.rpc('add_bucket_member', {
+            p_bucket_id: bucketId,
+            p_actor_id: user.id,
+            p_target_user_id: targetUser.id,
+          });
+          if (rpcError) return errorResponse(rpcError.message, 400);
+          if (!data?.success) {
+            const message = data?.error || 'Could not add member.';
+            const status = /owner|duplicate|participant/.test(message.toLowerCase()) ? 409 : 400;
+            return errorResponse(message, status);
+          }
+
+          return jsonResponse({
+            success: true,
+            member: {
+              id: targetUser.id,
+              bucket_id: bucketId,
+              user_id: targetUser.id,
+              user_email: targetUser.email ?? email,
+              role: 'member',
+              active: true,
+              joined_at: new Date().toISOString(),
+              created_at: new Date().toISOString(),
+            },
+          }, 201);
+        }
+      }
+
+      const removeMemberMatch = path.match(/^\/buckets\/([0-9a-fA-F-]+)\/members\/([^/]+)$/);
+      if (removeMemberMatch && request.method === 'DELETE') {
+        const bucketId = removeMemberMatch[1];
+        const targetUserId = decodeURIComponent(removeMemberMatch[2]);
+        const { user, error: authError } = await authenticateRequest(request, env);
+        if (authError || !user) return errorResponse(authError || 'Unauthorized', 401);
+
+        const supabase = getSupabaseAdmin(env);
+        const { isOwner, bucket, error: accessError } = await verifyBucketAccess(
+          supabase,
+          bucketId,
+          user.id,
+          true
+        );
+        if (!isOwner || accessError || !bucket) {
+          return errorResponse(accessError || 'Only the bucket owner can remove members.', 403);
+        }
+        const availabilityError = getBucketAvailabilityError(bucket);
+        if (availabilityError) return errorResponse(availabilityError.message, availabilityError.status);
+
+        const { data, error: rpcError } = await supabase.rpc('remove_bucket_member', {
+          p_bucket_id: bucketId,
+          p_actor_id: user.id,
+          p_target_user_id: targetUserId,
+        });
+        if (rpcError) return errorResponse(rpcError.message, 400);
+        if (!data?.success) return errorResponse(data?.error || 'Could not remove member.', 400);
+
+        return jsonResponse({ success: true, removed_user_id: targetUserId });
+      }
+
+      const completionMatch = path.match(/^\/buckets\/([0-9a-fA-F-]+)\/completion$/);
+      if (completionMatch) {
+        const bucketId = completionMatch[1];
+        const { user, error: authError } = await authenticateRequest(request, env);
+        if (authError || !user) return errorResponse(authError || 'Unauthorized', 401);
+
+        const supabase = getSupabaseAdmin(env);
+        const { authorized, isOwner, bucket, error: accessError } = await verifyBucketAccess(
+          supabase,
+          bucketId,
+          user.id
+        );
+        if (!authorized || accessError || !bucket) {
+          return errorResponse(accessError || 'Access denied.', 403);
+        }
+
+        const availabilityError = getBucketAvailabilityError(bucket);
+        if (availabilityError) return errorResponse(availabilityError.message, availabilityError.status);
+
+        if (request.method === 'GET') {
+          const { data: participant, error: participantError } = await supabase
+            .from('bucket_participants')
+            .select('bucket_id,user_id,role,is_complete,click_count,completed_at,updated_at')
+            .eq('bucket_id', bucketId)
+            .eq('user_id', user.id)
+            .maybeSingle();
+          if (participantError || !participant) {
+            return errorResponse('Participant status could not be loaded.', 404);
+          }
+
+          const { data: participants, error: participantsError } = await supabase
+            .from('bucket_participants')
+            .select('bucket_id,user_id,role,is_complete,click_count,completed_at,updated_at')
+            .eq('bucket_id', bucketId);
+          if (participantsError) return errorResponse('Participant statuses could not be loaded.', 500);
+
+          return jsonResponse({
+            success: true,
+            is_owner: isOwner,
+            bucket_status: bucket.status,
+            completion_scheduled_at: bucket.completion_scheduled_at ?? null,
+            participant,
+            participants: participants ?? [],
+            all_complete: (participants ?? []).length > 0
+              && (participants ?? []).every((row: any) => row.is_complete === true),
+          });
+        }
+
+        if (request.method === 'POST') {
+          const { data, error: rpcError } = await supabase.rpc('toggle_bucket_completion', {
+            p_bucket_id: bucketId,
+            p_user_id: user.id,
+          });
+          if (rpcError) return errorResponse(rpcError.message, 400);
+          if (!data?.success) return errorResponse(data?.error || 'Could not update completion.', 400);
+          return jsonResponse({ success: true, ...data });
+        }
+      }
+
       // ----------------------------------------------------------------------
       // 1. GET /storage/usage - Global Storage Accounting
       // ----------------------------------------------------------------------
@@ -321,7 +596,7 @@ export default {
         }
 
         // Verify bucket is active and not expired
-        if (bucket.status !== 'active' || new Date(bucket.expires_at).getTime() <= Date.now()) {
+        if (!['active', 'completion_pending'].includes(bucket.status) || new Date(bucket.expires_at).getTime() <= Date.now()) {
           return errorResponse('Cannot upload to an expired or inactive bucket.', 400);
         }
 
@@ -433,7 +708,7 @@ export default {
         }
 
         // Verify bucket is active and not expired
-        if (bucket.status !== 'active' || new Date(bucket.expires_at).getTime() <= Date.now()) {
+        if (!['active', 'completion_pending'].includes(bucket.status) || new Date(bucket.expires_at).getTime() <= Date.now()) {
           return errorResponse('Cannot upload to an expired or inactive bucket.', 400);
         }
 
@@ -566,7 +841,7 @@ export default {
         if (bucketError || !bucket) {
           return errorResponse('Bucket could not be verified.', 500);
         }
-        if (bucket.status !== 'active' || new Date(bucket.expires_at).getTime() <= Date.now()) {
+        if (!['active', 'completion_pending'].includes(bucket.status) || new Date(bucket.expires_at).getTime() <= Date.now()) {
           return errorResponse('Bucket has expired and no longer accepts uploads.', 409);
         }
 
@@ -778,7 +1053,7 @@ export default {
           if (bucketError || !bucket) {
             return errorResponse('Bucket could not be verified.', 500);
           }
-          if (bucket.status !== 'active' || new Date(bucket.expires_at).getTime() <= Date.now()) {
+          if (!['active', 'completion_pending'].includes(bucket.status) || new Date(bucket.expires_at).getTime() <= Date.now()) {
             return errorResponse('Bucket has expired and no longer accepts uploads.', 409);
           }
         }
@@ -1049,7 +1324,7 @@ export default {
         if (bucketError || !bucket) {
           return errorResponse('Bucket could not be verified.', 500);
         }
-        if (bucket.status !== 'active' || new Date(bucket.expires_at).getTime() <= Date.now()) {
+        if (!['active', 'completion_pending'].includes(bucket.status) || new Date(bucket.expires_at).getTime() <= Date.now()) {
           return errorResponse('Bucket has expired and no longer accepts uploads.', 409);
         }
 

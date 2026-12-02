@@ -12,6 +12,150 @@
 
 import { supabase, isSupabaseConfigured } from '@/services/supabase';
 import { Bucket, BucketStatus, CreateBucketInput, UpdateBucketInput } from '@/types';
+import { AppConfig } from '@/constants/Config';
+
+export interface CompletionParticipant {
+  bucket_id: string;
+  user_id: string;
+  role: 'owner' | 'member';
+  is_complete: boolean;
+  click_count: number;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export interface CompletionStatus {
+  is_owner: boolean;
+  bucket_status: BucketStatus;
+  completion_scheduled_at: string | null;
+  participant: CompletionParticipant;
+  participants: CompletionParticipant[];
+  all_complete: boolean;
+}
+
+export interface BucketMemberView {
+  id: string;
+  bucket_id: string;
+  user_id: string;
+  role: string;
+  active: boolean;
+  user_email: string | null;
+  joined_at: string | null;
+  created_at: string;
+}
+
+async function getApiToken(): Promise<string> {
+  const { data, error } = await supabase.auth.getSession();
+  if (error || !data.session?.access_token) {
+    throw new Error('You must be signed in.');
+  }
+  return data.session.access_token;
+}
+
+async function bucketApiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = await getApiToken();
+  const baseUrl = AppConfig.endpoints.apiBaseUrl.replace(/\/$/, '');
+  if (!baseUrl) throw new Error('API base URL is not configured.');
+
+  const response = await fetch(`${baseUrl}${path}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(options.headers ?? {}),
+    },
+  });
+  const json = await response.json() as T & { error?: string };
+  if (!response.ok) {
+    throw new Error((json as { error?: string }).error || `Request failed with status ${response.status}`);
+  }
+  return json;
+}
+
+export async function getSharedBuckets(): Promise<ServiceResult<Bucket[]>> {
+  try {
+    const result = await bucketApiFetch<{ success: boolean; buckets: Bucket[] }>('/buckets/shared');
+    return { data: result.buckets, error: null };
+  } catch (err: any) {
+    return { data: null, error: err?.message || 'Failed to load shared collections.' };
+  }
+}
+
+export async function getBucketMembers(bucketId: string): Promise<ServiceResult<{
+  is_owner: boolean;
+  owner: { id: string; email: string | null; role: 'owner' };
+  members: BucketMemberView[];
+}>> {
+  try {
+    const result = await bucketApiFetch<{
+      success: boolean;
+      is_owner: boolean;
+      owner: { id: string; email: string | null; role: 'owner' };
+      members: BucketMemberView[];
+    }>(`/buckets/${bucketId}/members`);
+    return {
+      data: { is_owner: result.is_owner, owner: result.owner, members: result.members },
+      error: null,
+    };
+  } catch (err: any) {
+    return { data: null, error: err?.message || 'Failed to load members.' };
+  }
+}
+
+export async function addBucketMember(bucketId: string, email: string): Promise<ServiceResult<BucketMemberView>> {
+  try {
+    const result = await bucketApiFetch<{ success: boolean; member: BucketMemberView }>(
+      `/buckets/${bucketId}/members`,
+      { method: 'POST', body: JSON.stringify({ email }) }
+    );
+    return { data: result.member, error: null };
+  } catch (err: any) {
+    return { data: null, error: err?.message || 'Failed to add member.' };
+  }
+}
+
+export async function removeBucketMember(bucketId: string, userId: string): Promise<ServiceResult<boolean>> {
+  try {
+    await bucketApiFetch<{ success: boolean }>(
+      `/buckets/${bucketId}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
+    return { data: true, error: null };
+  } catch (err: any) {
+    return { data: null, error: err?.message || 'Failed to remove member.' };
+  }
+}
+
+export async function getCompletionStatus(bucketId: string): Promise<ServiceResult<CompletionStatus>> {
+  try {
+    const result = await bucketApiFetch<CompletionStatus & { success: boolean }>(
+      `/buckets/${bucketId}/completion`
+    );
+    return { data: result, error: null };
+  } catch (err: any) {
+    return { data: null, error: err?.message || 'Failed to load completion status.' };
+  }
+}
+
+export async function toggleBucketCompletion(bucketId: string): Promise<ServiceResult<CompletionStatus & {
+  is_complete: boolean;
+  click_count: number;
+  bucket_status: BucketStatus;
+  completion_scheduled_at: string | null;
+}>> {
+  try {
+    const result = await bucketApiFetch<CompletionStatus & {
+      success: boolean;
+      is_complete: boolean;
+      click_count: number;
+      bucket_status: BucketStatus;
+      completion_scheduled_at: string | null;
+    }>(`/buckets/${bucketId}/completion`, { method: 'POST' });
+    return { data: result, error: null };
+  } catch (err: any) {
+    return { data: null, error: err?.message || 'Failed to update completion.' };
+  }
+}
 
 export interface ServiceResult<T> {
   data: T | null;
@@ -24,9 +168,7 @@ export interface ServiceResult<T> {
  * it is classified as 'expired'.
  */
 export function getEffectiveBucketStatus(bucket: Pick<Bucket, 'status' | 'expires_at'>): BucketStatus {
-  if (bucket.status === 'completed' || bucket.status === 'deleting') {
-    return bucket.status;
-  }
+  if (bucket.status === 'deleting') return 'deleting';
   if (new Date(bucket.expires_at).getTime() <= Date.now()) {
     return 'expired';
   }

@@ -68,9 +68,12 @@ test('expiry cleanup stays within budget and resumes until storage is empty', as
     async rpc(name, args) {
       await fetch(`https://supabase.test/rpc/${name}`, { method: 'POST' });
       this.currentRun.rpcNames.push(name);
-
       switch (name) {
+        case 'finalize_bucket_completions':
+          return { data: 0, error: null };
         case 'mark_expired_buckets_for_cleanup':
+          return { data: [], error: null };
+        case 'mark_terminal_buckets_for_cleanup':
           return { data: [], error: null };
         case 'claim_expired_buckets_for_cleanup':
           this.attempts += 1;

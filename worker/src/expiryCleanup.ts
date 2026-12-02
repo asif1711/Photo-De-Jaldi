@@ -120,7 +120,7 @@ async function cleanupBucket(
   budget.consumeWorkRequest();
   const { data: record, error: bucketError } = await supabase
     .from('buckets')
-    .select('id,status,expires_at,cleanup_lease_token,cleanup_verified_at')
+    .select('id,status,expires_at,cleanup_original_status,cleanup_lease_token,cleanup_verified_at')
     .eq('id', bucket.bucket_id)
     .maybeSingle();
 
@@ -131,7 +131,11 @@ async function cleanupBucket(
     !record ||
     record.status !== 'deleting' ||
     record.cleanup_lease_token !== bucket.lease_token ||
-    new Date(record.expires_at).getTime() > Date.now()
+    (
+      record.cleanup_original_status !== 'completed'
+      && record.cleanup_original_status !== 'expired'
+      && new Date(record.expires_at).getTime() > Date.now()
+    )
   ) {
     throw new Error('Claimed bucket is no longer eligible for expiry cleanup');
   }
@@ -235,6 +239,16 @@ export async function runExpiredBucketCleanup(env: Env): Promise<void> {
   const supabase = getSupabaseAdmin(env);
 
   budget.consumeWorkRequest();
+  const { error: finalizeError } = await supabase.rpc('finalize_bucket_completions', {
+    p_limit: EXPIRY_DETECTION_BATCH_SIZE,
+  });
+  if (finalizeError) {
+    console.error('[completion-cleanup] Completion countdown finalization failed', {
+      error: finalizeError.message,
+    });
+  }
+
+  budget.consumeWorkRequest();
   const { data: markedBuckets, error: markError } = await supabase.rpc(
     'mark_expired_buckets_for_cleanup',
     { p_limit: EXPIRY_DETECTION_BATCH_SIZE }
@@ -251,6 +265,24 @@ export async function runExpiredBucketCleanup(env: Env): Promise<void> {
       bucketId: bucket.bucket_id,
       cleanupAfter: bucket.cleanup_after,
     });
+  }
+
+  budget.consumeWorkRequest();
+  const { data: markedTerminalBuckets, error: markTerminalError } = await supabase.rpc(
+    'mark_terminal_buckets_for_cleanup',
+    { p_limit: EXPIRY_DETECTION_BATCH_SIZE }
+  );
+  if (markTerminalError) {
+    console.error('[completion-cleanup] Terminal bucket cleanup marking failed', {
+      error: markTerminalError.message,
+    });
+  } else {
+    for (const bucket of markedTerminalBuckets ?? []) {
+      console.info('[completion-cleanup] Terminal bucket marked for cleanup', {
+        bucketId: bucket.bucket_id,
+        cleanupAfter: bucket.cleanup_after,
+      });
+    }
   }
 
   budget.consumeWorkRequest();

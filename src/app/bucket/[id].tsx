@@ -25,6 +25,9 @@ import { BulkUploadQueue } from '@/components/BulkUploadQueue';
 import {
   getBucketById,
   updateBucket,
+  getCompletionStatus,
+  toggleBucketCompletion,
+  type CompletionStatus,
 } from '@/services/bucket';
 import {
   deleteFile,
@@ -97,6 +100,8 @@ export default function BucketDetailsScreen() {
   const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, number>>({});
   const [downloadNote, setDownloadNote] = useState<string | null>(null);
+  const [completion, setCompletion] = useState<CompletionStatus | null>(null);
+  const [completionLoading, setCompletionLoading] = useState(false);
 
   const fetchBucket = useCallback(
     async (isRefresh = false) => {
@@ -122,6 +127,14 @@ export default function BucketDetailsScreen() {
     },
     [id]
   );
+
+  const fetchCompletion = useCallback(async () => {
+    if (!id) return;
+    setCompletionLoading(true);
+    const result = await getCompletionStatus(id);
+    if (!result.error) setCompletion(result.data);
+    setCompletionLoading(false);
+  }, [id]);
 
   const fetchFiles = useCallback(async () => {
     if (!id) return;
@@ -149,12 +162,35 @@ export default function BucketDetailsScreen() {
   }, []);
 
   useEffect(() => {
-    fetchBucket();
-    fetchFiles();
-    fetchStorageUsage();
-  }, [fetchBucket, fetchFiles, fetchStorageUsage]);
+    const initialLoad = async () => {
+      await fetchBucket();
+      await Promise.all([fetchFiles(), fetchStorageUsage(), fetchCompletion()]);
+    };
+    void initialLoad();
+  }, [fetchBucket, fetchFiles, fetchStorageUsage, fetchCompletion]);
 
   const isOwner = Boolean(user?.id && bucket?.created_by === user.id);
+
+  const handleToggleCompletion = async () => {
+    if (!bucket || completionLoading) return;
+    setCompletionLoading(true);
+    const result = await toggleBucketCompletion(bucket.id);
+    setCompletionLoading(false);
+    if (result.error) {
+      showAlert('Completion Update Failed', result.error);
+      return;
+    }
+    if (result.data) {
+      await fetchCompletion();
+      await fetchBucket(true);
+      showAlert(
+        result.data.is_complete ? 'Marked Complete' : 'Marked Incomplete',
+        result.data.is_complete
+          ? 'Your completion state is saved.'
+          : 'The completion countdown has been cancelled.'
+      );
+    }
+  };
 
   const openEditModal = () => {
     if (!bucket) return;
@@ -430,6 +466,8 @@ export default function BucketDetailsScreen() {
     switch (status) {
       case 'active':
         return 'active';
+      case 'completion_pending':
+        return 'pending';
       case 'completed':
         return 'completed';
       case 'expired':
@@ -460,6 +498,7 @@ export default function BucketDetailsScreen() {
               fetchBucket(true);
               fetchFiles();
               fetchStorageUsage();
+              fetchCompletion();
             }}
             tintColor={tokens.color.primaryText}
             colors={[tokens.color.primaryText]}
@@ -563,6 +602,13 @@ export default function BucketDetailsScreen() {
               {isOwner && (
                 <View style={styles.ownerActionsRow}>
                   <Button
+                    title="Manage Members"
+                    variant="outline"
+                    onPress={() => router.push(`/bucket/${bucket.id}/members`)}
+                    icon={<Ionicons name="people-outline" size={16} color={tokens.color.text} />}
+                    style={styles.actionBtn}
+                  />
+                  <Button
                     title="Edit Bucket"
                     variant="outline"
                     onPress={openEditModal}
@@ -570,6 +616,59 @@ export default function BucketDetailsScreen() {
                     style={styles.actionBtn}
                   />
                 </View>
+              )}
+            </Card>
+
+            {/* Participant Completion */}
+            <Card variant="subtle" style={styles.completionCard}>
+              <View style={styles.completionHeader}>
+                <Ionicons
+                  name={completion?.participant?.is_complete ? 'checkmark-circle' : 'ellipse-outline'}
+                  size={22}
+                  color={completion?.participant?.is_complete ? tokens.color.primaryText : tokens.color.textMuted}
+                />
+                <Text style={[styles.completionTitle, { color: tokens.color.text }]}>
+                  {completion?.participant?.is_complete ? 'Marked Complete' : 'Completion Status'}
+                </Text>
+              </View>
+
+              {bucket.status === 'completion_pending' && completion?.completion_scheduled_at ? (
+                <Text style={[styles.completionCountdown, { color: tokens.color.warning }]}>
+                  Completes in {formatTimeRemaining(
+                    new Date(
+                      new Date(completion.completion_scheduled_at).getTime() + 60 * 60 * 1000
+                    ).toISOString()
+                  )}
+                </Text>
+              ) : null}
+
+              {completion ? (
+                <Text style={[styles.completionMeta, { color: tokens.color.textMuted }]}>
+                  {completion.participants.filter((participant) => participant.is_complete).length}/
+                  {completion.participants.length} participants complete
+                </Text>
+              ) : null}
+
+              {bucket.status === 'active' || bucket.status === 'completion_pending' ? (
+                <Button
+                  title={isOwner ? 'Photo Mil Gya' : 'Photo De Diya'}
+                  variant={completion?.participant?.is_complete ? 'outline' : 'primary'}
+                  onPress={() => void handleToggleCompletion()}
+                  loading={completionLoading}
+                  disabled={completionLoading}
+                  style={styles.completionButton}
+                  icon={
+                    <Ionicons
+                      name={completion?.participant?.is_complete ? 'close-circle-outline' : 'checkmark-circle-outline'}
+                      size={16}
+                      color={completion?.participant?.is_complete ? tokens.color.text : tokens.color.onPrimary}
+                    />
+                  }
+                />
+              ) : (
+                <Text style={[styles.completionMeta, { color: tokens.color.textMuted }]}>
+                  Completion is disabled because this collection is {bucket.status}.
+                </Text>
               )}
             </Card>
 
@@ -969,6 +1068,30 @@ const getStyles = (colors: Tokens['color']) =>
   },
   actionBtn: {
     flex: 1,
+  },
+  completionCard: {
+    marginBottom: Spacing.lg,
+  },
+  completionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  completionTitle: {
+    fontSize: Typography.size.md,
+    fontWeight: Typography.weight.semibold,
+  },
+  completionCountdown: {
+    marginTop: Spacing.sm,
+    fontSize: Typography.size.sm,
+    fontWeight: Typography.weight.semibold,
+  },
+  completionMeta: {
+    marginTop: Spacing.xs,
+    fontSize: Typography.size.xs,
+  },
+  completionButton: {
+    marginTop: Spacing.md,
   },
   storageCard: {
     marginBottom: Spacing.lg,

@@ -9,7 +9,11 @@ export interface BucketAvailability {
 export function getBucketAvailabilityError(
   bucket: BucketAvailability
 ): { message: string; status: number } | null {
-  if (bucket.status === 'expired' || bucket.status === 'deleting') {
+  if (
+    bucket.status === 'expired'
+    || bucket.status === 'completed'
+    || bucket.status === 'deleting'
+  ) {
     return { message: 'This bucket is no longer available.', status: 410 };
   }
 
@@ -19,7 +23,11 @@ export function getBucketAvailabilityError(
   }
 
   // Completed buckets remain readable until expiry in the existing history model.
-  if (bucket.status === 'active' || bucket.status === 'completed') {
+  if (
+    bucket.status === 'active'
+    || bucket.status === 'completion_pending'
+    || bucket.status === 'completed'
+  ) {
     return null;
   }
 
