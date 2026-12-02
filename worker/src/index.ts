@@ -167,6 +167,10 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
 async function findUserByEmail(supabase: any, email: string): Promise<any | null> {
   const normalized = normalizeEmail(email);
   if (!normalized) return null;
@@ -278,9 +282,10 @@ export default {
         });
       }
 
-      const bucketMembersMatch = path.match(/^\/buckets\/([0-9a-fA-F-]+)\/members$/);
+      const bucketMembersMatch = path.match(/^\/buckets\/([^/]+)\/members$/);
       if (bucketMembersMatch) {
         const bucketId = bucketMembersMatch[1];
+        if (!isUuid(bucketId)) return errorResponse('Bucket ID must be a valid UUID.', 400);
         const { user, error: authError } = await authenticateRequest(request, env);
         if (authError || !user) return errorResponse(authError || 'Unauthorized', 401);
 
@@ -376,12 +381,20 @@ export default {
         }
       }
 
-      const removeMemberMatch = path.match(/^\/buckets\/([0-9a-fA-F-]+)\/members\/([^/]+)$/);
+      const removeMemberMatch = path.match(/^\/buckets\/([^/]+)\/members\/([^/]+)$/);
       if (removeMemberMatch && request.method === 'DELETE') {
         const bucketId = removeMemberMatch[1];
-        const targetUserId = decodeURIComponent(removeMemberMatch[2]);
+        if (!isUuid(bucketId)) return errorResponse('Bucket ID must be a valid UUID.', 400);
+        let targetUserId: string;
+        try {
+          targetUserId = decodeURIComponent(removeMemberMatch[2]);
+        } catch {
+          return errorResponse('Member ID must be a valid UUID.', 400);
+        }
+        if (!isUuid(targetUserId)) return errorResponse('Member ID must be a valid UUID.', 400);
         const { user, error: authError } = await authenticateRequest(request, env);
         if (authError || !user) return errorResponse(authError || 'Unauthorized', 401);
+        if (!isUuid(user.id)) return errorResponse('Authenticated user ID must be a valid UUID.', 400);
 
         const supabase = getSupabaseAdmin(env);
         const { isOwner, bucket, error: accessError } = await verifyBucketAccess(
@@ -407,11 +420,13 @@ export default {
         return jsonResponse({ success: true, removed_user_id: targetUserId });
       }
 
-      const completionMatch = path.match(/^\/buckets\/([0-9a-fA-F-]+)\/completion$/);
+      const completionMatch = path.match(/^\/buckets\/([^/]+)\/completion$/);
       if (completionMatch) {
         const bucketId = completionMatch[1];
+        if (!isUuid(bucketId)) return errorResponse('Bucket ID must be a valid UUID.', 400);
         const { user, error: authError } = await authenticateRequest(request, env);
         if (authError || !user) return errorResponse(authError || 'Unauthorized', 401);
+        if (!isUuid(user.id)) return errorResponse('Authenticated user ID must be a valid UUID.', 400);
 
         const supabase = getSupabaseAdmin(env);
         const { authorized, isOwner, bucket, error: accessError } = await verifyBucketAccess(
@@ -456,11 +471,29 @@ export default {
         }
 
         if (request.method === 'POST') {
-          const { data, error: rpcError } = await supabase.rpc('toggle_bucket_completion', {
+          const rpcName = 'toggle_bucket_completion';
+          const rpcArguments = {
             p_bucket_id: bucketId,
             p_user_id: user.id,
+          };
+          console.info('[completion] Calling Supabase RPC', {
+            function: rpcName,
+            arguments: rpcArguments,
           });
-          if (rpcError) return errorResponse(rpcError.message, 400);
+          const { data, error: rpcError } = await supabase.rpc(rpcName, rpcArguments);
+          if (rpcError) {
+            console.error('[completion] Supabase RPC failed', {
+              function: rpcName,
+              arguments: rpcArguments,
+              error: {
+                message: rpcError.message,
+                code: rpcError.code,
+                details: rpcError.details,
+                hint: rpcError.hint,
+              },
+            });
+            return errorResponse(rpcError.message, 400);
+          }
           if (!data?.success) return errorResponse(data?.error || 'Could not update completion.', 400);
           return jsonResponse({ success: true, ...data });
         }

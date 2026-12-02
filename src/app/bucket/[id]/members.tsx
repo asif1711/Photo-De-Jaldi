@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/theme/primitives';
@@ -63,7 +63,7 @@ export default function BucketMembersScreen() {
 
   const handleRemove = (member: BucketMemberView) => {
     if (!id) return;
-    Alert.alert(
+    showAlert(
       'Remove Member',
       `Remove ${member.user_email || 'this member'} from the collection?`,
       [

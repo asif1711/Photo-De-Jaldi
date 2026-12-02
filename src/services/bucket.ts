@@ -13,6 +13,7 @@
 import { supabase, isSupabaseConfigured } from '@/services/supabase';
 import { Bucket, BucketStatus, CreateBucketInput, UpdateBucketInput } from '@/types';
 import { AppConfig } from '@/constants/Config';
+import { filterPastBuckets } from '@/utils/bucketHistory';
 
 export interface CompletionParticipant {
   bucket_id: string;
@@ -267,7 +268,7 @@ export async function getActiveBuckets(): Promise<ServiceResult<Bucket[]>> {
 }
 
 /**
- * Fetches unexpired completed buckets accessible to the current user.
+ * Fetches completed and genuinely expired buckets accessible to the current user.
  */
 export async function getHistoryBuckets(): Promise<ServiceResult<Bucket[]>> {
   if (!isSupabaseConfigured()) {
@@ -275,25 +276,17 @@ export async function getHistoryBuckets(): Promise<ServiceResult<Bucket[]>> {
   }
 
   try {
-    const nowIso = new Date().toISOString();
     const { data, error } = await supabase
       .from('buckets')
       .select('*')
-      .eq('status', 'completed')
-      .gt('expires_at', nowIso)
+      .in('status', ['completed', 'expired'])
       .order('created_at', { ascending: false });
 
     if (error) {
       return { data: null, error: error.message };
     }
 
-    // Map each bucket to its effective status
-    const historyBuckets = ((data as Bucket[]) || []).map((b) => ({
-      ...b,
-      status: getEffectiveBucketStatus(b),
-    }));
-
-    return { data: historyBuckets, error: null };
+    return { data: filterPastBuckets((data as Bucket[]) || []), error: null };
   } catch (err: any) {
     return { data: null, error: err?.message || 'Failed to fetch bucket history.' };
   }

@@ -116,6 +116,7 @@ export async function verifyBucketAccess(
     .select('id')
     .eq('bucket_id', bucketId)
     .eq('user_id', userId)
+    .eq('active', true)
     .maybeSingle();
 
   if (!member) {

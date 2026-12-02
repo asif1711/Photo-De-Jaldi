@@ -19,7 +19,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { getHistoryBuckets } from '@/services/bucket';
 import { Bucket } from '@/types';
 import { formatDate } from '@/utils/formatters';
-import { BorderRadius, Spacing, Typography } from '@/constants/Layout';
+import { Spacing, Typography } from '@/constants/Layout';
 
 export default function HistoryScreen() {
   const router = useRouter();
@@ -55,12 +55,11 @@ export default function HistoryScreen() {
     }, [fetchHistory])
   );
 
-  const getStatusVariant = (status: string, expiresAt: string): { label: string; variant: BadgeVariant } => {
-    const isExpiredTime = new Date(expiresAt).getTime() <= Date.now();
+  const getStatusVariant = (status: string): { label: string; variant: BadgeVariant } => {
     if (status === 'completed') {
       return { label: 'Completed', variant: 'completed' };
     }
-    if (status === 'expired' || isExpiredTime) {
+    if (status === 'expired') {
       return { label: 'Expired', variant: 'expired' };
     }
     return { label: 'Active', variant: 'neutral' };
@@ -81,7 +80,7 @@ export default function HistoryScreen() {
       }>
       <Header
         title="Activity History"
-        subtitle="Completed collections"
+        subtitle="Completed and expired collections"
       />
 
       {/* Deletion Info Card */}
@@ -156,7 +155,7 @@ export default function HistoryScreen() {
       {/* Real History Items */}
       {!loading &&
         buckets.map((bucket) => {
-          const statusInfo = getStatusVariant(bucket.status, bucket.expires_at);
+          const statusInfo = getStatusVariant(bucket.status);
 
           return (
             <TouchableOpacity
