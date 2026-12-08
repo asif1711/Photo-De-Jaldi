@@ -17,6 +17,7 @@ import { Badge, BadgeVariant } from '@/components/common/Badge';
 import { Button } from '@/components/common/Button';
 import { EmptyState } from '@/components/common/EmptyState';
 import { getHistoryBuckets } from '@/services/bucket';
+import { getPastBucketStatus } from '@/utils/bucketHistory';
 import { Bucket } from '@/types';
 import { formatDate } from '@/utils/formatters';
 import { Spacing, Typography } from '@/constants/Layout';
@@ -155,7 +156,7 @@ export default function HistoryScreen() {
       {/* Real History Items */}
       {!loading &&
         buckets.map((bucket) => {
-          const statusInfo = getStatusVariant(bucket.status);
+          const statusInfo = getStatusVariant(getPastBucketStatus(bucket) ?? bucket.status);
 
           return (
             <TouchableOpacity

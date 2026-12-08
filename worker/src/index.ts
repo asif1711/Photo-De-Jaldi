@@ -262,8 +262,7 @@ export default {
         const visible = (buckets ?? []).filter((bucket: any) =>
           bucket.created_by !== user.id
           && (bucket.status === 'active'
-            || bucket.status === 'completion_pending'
-            || (bucket.status === 'completed' && new Date(bucket.expires_at).getTime() > Date.now()))
+            || bucket.status === 'completion_pending')
           && new Date(bucket.expires_at).getTime() > Date.now()
         );
 

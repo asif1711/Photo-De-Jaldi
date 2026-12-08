@@ -234,7 +234,7 @@ export async function createBucket(input: CreateBucketInput): Promise<ServiceRes
 }
 
 /**
- * Fetches active buckets accessible to the current user.
+ * Fetches active buckets owned by the current user.
  * Strictly excludes any bucket whose expires_at has passed.
  */
 export async function getActiveBuckets(): Promise<ServiceResult<Bucket[]>> {
@@ -244,10 +244,16 @@ export async function getActiveBuckets(): Promise<ServiceResult<Bucket[]>> {
 
   try {
     const nowIso = new Date().toISOString();
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) {
+      return { data: null, error: 'You must be signed in to load your collections.' };
+    }
+
     const { data, error } = await supabase
       .from('buckets')
       .select('*')
-      .eq('status', 'active')
+      .eq('created_by', user.id)
+      .in('status', ['active', 'completion_pending'])
       .gt('expires_at', nowIso)
       .order('created_at', { ascending: false });
 
@@ -258,7 +264,8 @@ export async function getActiveBuckets(): Promise<ServiceResult<Bucket[]>> {
     // Additional client-side guard against clock drift
     const nowMs = Date.now();
     const activeBuckets = ((data as Bucket[]) || []).filter(
-      (b) => b.status === 'active' && new Date(b.expires_at).getTime() > nowMs
+      (b) => (b.status === 'active' || b.status === 'completion_pending')
+        && new Date(b.expires_at).getTime() > nowMs
     );
 
     return { data: activeBuckets, error: null };
@@ -279,7 +286,7 @@ export async function getHistoryBuckets(): Promise<ServiceResult<Bucket[]>> {
     const { data, error } = await supabase
       .from('buckets')
       .select('*')
-      .in('status', ['completed', 'expired'])
+      .in('status', ['completed', 'expired', 'deleting'])
       .order('created_at', { ascending: false });
 
     if (error) {

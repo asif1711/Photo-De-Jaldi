@@ -38,6 +38,8 @@ export interface Bucket {
   updated_at: string;
   completed_at?: string | null;
   completion_scheduled_at?: string | null;
+  cleanup_original_status?: BucketStatus | null;
+  cleanup_marked_at?: string | null;
   // Optional client joins
   creator_email?: string | null;
   members?: BucketMember[];
