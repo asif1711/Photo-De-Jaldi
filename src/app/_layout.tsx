@@ -15,6 +15,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { ActivityIndicator, View } from 'react-native';
+import { Image } from 'expo-image';
 import { tokens } from '@/theme/tokens';
 
 SplashScreen.preventAutoHideAsync();
@@ -51,6 +52,12 @@ function NavigationRoot() {
           alignItems: 'center',
           backgroundColor: tokens.color.bg,
         }}>
+        <Image
+          source={require('../../assets/images/app-icon.png')}
+          style={{ width: 64, height: 64, marginBottom: 16 }}
+          contentFit="contain"
+          accessibilityLabel="Photo De Jaldi"
+        />
         <ActivityIndicator size="large" color={tokens.color.primaryText} />
       </View>
     );

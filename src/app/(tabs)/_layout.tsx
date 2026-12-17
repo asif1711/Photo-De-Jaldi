@@ -25,9 +25,7 @@ export default function TabsLayout() {
           borderTopWidth: 1,
           borderTopColor: tokens.color.border,
           elevation: 0,
-          height: 60,
-          paddingBottom: 8,
-          paddingTop: 8,
+          height: 56
         },
         tabBarActiveTintColor: tokens.color.primaryText,
         tabBarInactiveTintColor: tokens.color.textMuted,
@@ -71,7 +69,7 @@ export default function TabsLayout() {
         name="history"
         options={{
           title: 'History',
-          headerTitle: 'Bucket History',
+          headerTitle: 'History',
           tabBarIcon: ({ color, size, focused }) => (
             <Ionicons
               name={focused ? 'time' : 'time-outline'}

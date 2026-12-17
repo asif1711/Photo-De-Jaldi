@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/theme/primitives';
@@ -74,9 +75,12 @@ export default function LoginScreen() {
         keyboardShouldPersistTaps="handled">
         {/* Header / Branding */}
         <View style={styles.brandContainer}>
-          <View style={[styles.logoCircle, { backgroundColor: tokens.color.surfaceRaised }]}>
-            <Ionicons name="flash-outline" size={36} color={tokens.color.info} />
-          </View>
+          <Image
+            source={require('../../../assets/images/app-icon.png')}
+            style={styles.logoImage}
+            contentFit="contain"
+            accessibilityLabel="Photo De Jaldi"
+          />
           <Text style={[styles.brandTitle, { color: tokens.color.text }]}>Photo De Jaldi</Text>
           <Text style={[styles.brandSubtitle, { color: tokens.color.textMuted }]}>
             Temporary, zero-friction shared file collections
@@ -183,12 +187,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: Spacing.xl,
   },
-  logoCircle: {
+  logoImage: {
     width: 68,
     height: 68,
-    borderRadius: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
     marginBottom: Spacing.md,
   },
   brandTitle: {

@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Text } from '@/theme/primitives';
@@ -101,9 +102,12 @@ export default function RegisterScreen() {
         keyboardShouldPersistTaps="handled">
         {/* Header */}
         <View style={styles.brandContainer}>
-          <View style={[styles.logoCircle, { backgroundColor: tokens.color.surfaceRaised }]}>
-            <Ionicons name="person-add-outline" size={32} color={tokens.color.info} />
-          </View>
+          <Image
+            source={require('../../../assets/images/app-icon.png')}
+            style={styles.logoImage}
+            contentFit="contain"
+            accessibilityLabel="Photo De Jaldi"
+          />
           <Text style={[styles.brandTitle, { color: tokens.color.text }]}>Create Account</Text>
           <Text style={[styles.brandSubtitle, { color: tokens.color.textMuted }]}>
             Join Photo De Jaldi to share and receive temporary file collections
@@ -235,12 +239,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: Spacing.xl,
   },
-  logoCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    alignItems: 'center',
-    justifyContent: 'center',
+  logoImage: {
+    width: 68,
+    height: 68,
     marginBottom: Spacing.md,
   },
   brandTitle: {
