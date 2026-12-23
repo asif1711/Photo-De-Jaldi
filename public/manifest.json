@@ -1,6 +1,6 @@
 {
   "name": "Photo De Jaldi",
-  "short_name": "Photo Jaldi",
+  "short_name": "Photo De Jaldi",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
