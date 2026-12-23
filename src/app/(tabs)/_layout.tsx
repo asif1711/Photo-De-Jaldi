@@ -1,10 +1,22 @@
-import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PointerEvent,
+  type ViewStyle,
+} from 'react-native';
 import Animated, {
+  Extrapolation,
+  interpolate,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, Tabs } from 'expo-router';
@@ -15,92 +27,101 @@ type TabBarItemProps = {
   label: string;
   focused: boolean;
   index: number;
-  hoverIndex: number | null;
+  hoverPosition: SharedValue<number>;
+  dockStrength: SharedValue<number>;
   iconName: React.ComponentProps<typeof Ionicons>['name'];
   iconFocusedName: React.ComponentProps<typeof Ionicons>['name'];
   onPress: () => void;
-  onHoverIndexChange: (index: number | null) => void;
 };
 
 function TabBarItem({
   label,
   focused,
   index,
-  hoverIndex,
+  hoverPosition,
+  dockStrength,
   iconName,
   iconFocusedName,
   onPress,
-  onHoverIndexChange,
 }: TabBarItemProps) {
   const [pressed, setPressed] = useState(false);
-  const hovered = hoverIndex === index;
-  const distance = hoverIndex === null ? 2 : Math.abs(index - hoverIndex);
-  const scale = useSharedValue(focused ? 1.06 : 1);
-  const itemTranslate = useSharedValue(0);
+  const pressStartX = useRef(0);
+  const movedDuringPress = useRef(false);
+  const pressScale = useSharedValue(1);
   const activeOpacity = useSharedValue(focused ? 1 : 0);
-  const labelOpacity = useSharedValue(focused || hovered ? 1 : 0);
-  const labelTranslate = useSharedValue(focused || hovered ? 0 : 4);
 
   useEffect(() => {
-    const targetScale = hovered
-      ? 1.18
-      : distance === 1
-        ? 1.08
-        : focused
-          ? 1.06
-          : 1;
-    scale.value = withSpring(pressed ? targetScale * 0.94 : targetScale, {
+    pressScale.value = withSpring(pressed ? 0.94 : 1, {
       mass: 0.28,
       stiffness: 260,
       damping: 17,
     });
-    itemTranslate.value = withSpring(
-      hovered ? -7 : distance === 1 ? -3 : 0,
-      {
-        mass: 0.28,
-        stiffness: 260,
-        damping: 17,
-      }
-    );
     activeOpacity.value = withTiming(focused ? 1 : 0, { duration: 220 });
-  }, [activeOpacity, distance, focused, hovered, itemTranslate, pressed, scale]);
+  }, [activeOpacity, focused, pressScale, pressed]);
 
-  useEffect(() => {
-    const visible = focused || hovered;
-    labelOpacity.value = withTiming(visible ? 1 : 0, { duration: 160 });
-    labelTranslate.value = withSpring(visible ? 0 : 4, {
-      mass: 0.3,
-      stiffness: 220,
-      damping: 18,
-    });
-  }, [focused, hovered, labelOpacity, labelTranslate]);
+  const iconAnimatedStyle = useAnimatedStyle(() => {
+    const distance = Math.abs(index - hoverPosition.value);
+    const influence =
+      interpolate(distance, [0, 1, 2], [1, 0.5, 0], Extrapolation.CLAMP) *
+      dockStrength.value;
+    const baseScale = focused ? 1.06 : 1;
+    const hoverScale = baseScale + (1.18 - baseScale) * influence;
+    const translateY =
+      interpolate(distance, [0, 1, 2], [-7, -3, 0], Extrapolation.CLAMP) *
+      dockStrength.value;
 
-  const iconAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateY: itemTranslate.value },
-      { scale: scale.value },
-    ],
-  }));
+    return {
+      transform: [
+        { translateY },
+        { scale: hoverScale * pressScale.value },
+      ],
+    };
+  });
 
   const activeAnimatedStyle = useAnimatedStyle(() => ({
     opacity: activeOpacity.value,
   }));
 
-  const labelAnimatedStyle = useAnimatedStyle(() => ({
-    opacity: labelOpacity.value,
-    transform: [{ translateY: labelTranslate.value }],
-  }));
+  const labelAnimatedStyle = useAnimatedStyle(() => {
+    const distance = Math.abs(index - hoverPosition.value);
+    const hoverOpacity =
+      interpolate(distance, [0, 0.8, 1.4], [1, 0.8, 0], Extrapolation.CLAMP) *
+      dockStrength.value;
+
+    return {
+      opacity: Math.max(focused ? 1 : 0, hoverOpacity),
+      transform: [
+        {
+          translateY: focused
+            ? 0
+            : interpolate(distance, [0, 1.4], [0, 4], Extrapolation.CLAMP) *
+              dockStrength.value,
+        },
+      ],
+    };
+  });
 
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: focused }}
-      onPress={onPress}
-      onPressIn={() => setPressed(true)}
+      onPress={() => {
+        const shouldNavigate = !movedDuringPress.current;
+        movedDuringPress.current = false;
+        if (shouldNavigate) onPress();
+      }}
+      onPressIn={(event) => {
+        pressStartX.current = event.nativeEvent.pageX;
+        movedDuringPress.current = false;
+        setPressed(true);
+      }}
+      onPressMove={(event) => {
+        if (Math.abs(event.nativeEvent.pageX - pressStartX.current) > 8) {
+          movedDuringPress.current = true;
+        }
+      }}
       onPressOut={() => setPressed(false)}
-      onHoverIn={() => onHoverIndexChange(index)}
-      onHoverOut={() => onHoverIndexChange(null)}
       style={styles.tabItemPressable}
     >
       <Animated.View
@@ -127,7 +148,85 @@ function TabBarItem({
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const tabBarRef = useRef<React.ComponentRef<typeof View>>(null);
+  const activePointerId = useRef<number | null>(null);
+  const dockEngaged = useRef(false);
+  const hoverPosition = useSharedValue(-10);
+  const dockStrength = useSharedValue(0);
+  const tabBarLeft = useSharedValue(0);
+  const tabBarWidth = useSharedValue(0);
+
+  const updateDockPointer = (event: PointerEvent) => {
+    const { pointerId, pointerType, clientX, isPrimary } = event.nativeEvent;
+    if (!isPrimary) return;
+    const isSupportedPointer =
+      pointerType === 'mouse' || pointerType === 'pen' || pointerType === 'touch';
+
+    if (!isSupportedPointer) return;
+    if (activePointerId.current !== null && activePointerId.current !== pointerId) {
+      return;
+    }
+    if (pointerType === 'touch' && activePointerId.current !== pointerId) return;
+    if (tabBarWidth.value <= 0) return;
+
+    const centerInset = 8 + (tabBarWidth.value - 16) / 8;
+    const centerSpan = tabBarWidth.value - centerInset * 2;
+    hoverPosition.value =
+      ((clientX - tabBarLeft.value - centerInset) / centerSpan) * 3;
+    if (!dockEngaged.current) {
+      dockEngaged.current = true;
+      dockStrength.value = withSpring(1, {
+        mass: 0.28,
+        stiffness: 260,
+        damping: 17,
+      });
+    }
+  };
+
+  const resetDockPointer = () => {
+    dockEngaged.current = false;
+    dockStrength.value = withSpring(0, {
+      mass: 0.28,
+      stiffness: 260,
+      damping: 17,
+    });
+  };
+
+  const handleTabBarLayout = (event: LayoutChangeEvent) => {
+    tabBarWidth.value = event.nativeEvent.layout.width;
+    tabBarRef.current?.measureInWindow((x) => {
+      tabBarLeft.value = x;
+    });
+  };
+
+  const handlePointerDown = (event: PointerEvent) => {
+    const { pointerId, pointerType, isPrimary } = event.nativeEvent;
+    if (!isPrimary) return;
+    if (pointerType === 'touch' || pointerType === 'pen') {
+      activePointerId.current = pointerId;
+    }
+    updateDockPointer(event);
+  };
+
+  const handlePointerUp = (event: PointerEvent) => {
+    if (!event.nativeEvent.isPrimary) return;
+    if (activePointerId.current === event.nativeEvent.pointerId) {
+      activePointerId.current = null;
+      resetDockPointer();
+    }
+  };
+
+  const handlePointerCancel = (event: PointerEvent) => {
+    if (!event.nativeEvent.isPrimary) return;
+    if (activePointerId.current === event.nativeEvent.pointerId) {
+      activePointerId.current = null;
+    }
+    resetDockPointer();
+  };
+
+  const handlePointerLeave = () => {
+    if (activePointerId.current === null) resetDockPointer();
+  };
 
   return (
     <Tabs
@@ -163,7 +262,16 @@ export default function TabsLayout() {
           ]}
           pointerEvents="box-none"
         >
-          <View style={styles.tabBar}>
+          <View
+            ref={tabBarRef}
+            onLayout={handleTabBarLayout}
+            onPointerDown={handlePointerDown}
+            onPointerMove={updateDockPointer}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+            onPointerLeave={handlePointerLeave}
+            style={[styles.tabBar, webTouchActionStyle]}
+          >
             {props.state.routes.map((route, index) => {
               const { options } = props.descriptors[route.key];
               const focused = props.state.index === index;
@@ -201,11 +309,11 @@ export default function TabsLayout() {
                   label={(options.title as string) ?? route.name}
                   focused={focused}
                   index={index}
-                  hoverIndex={hoverIndex}
+                  hoverPosition={hoverPosition}
+                  dockStrength={dockStrength}
                   iconName={tabIcons.icon}
                   iconFocusedName={tabIcons.focusedIcon}
                   onPress={onPress}
-                  onHoverIndexChange={setHoverIndex}
                 />
               );
             })}
@@ -275,6 +383,9 @@ export default function TabsLayout() {
     </Tabs>
   );
 }
+
+const webTouchActionStyle: ViewStyle & { touchAction?: 'pan-y' } =
+  Platform.OS === 'web' ? { touchAction: 'pan-y' } : {};
 
 const styles = StyleSheet.create({
   tabBarContainer: {
